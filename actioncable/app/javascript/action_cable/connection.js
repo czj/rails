@@ -35,7 +35,11 @@ class Connection {
     } else {
       const socketProtocols = [...protocols, ...this.consumer.subprotocols || []]
       logger.log(`Opening WebSocket, current state is ${this.getState()}, subprotocols: ${socketProtocols}`)
-      if (this.webSocket) { this.uninstallEventHandlers() }
+      if (this.webSocket) {
+        this.uninstallEventHandlers()
+        // Confirmations belong to the previous socket, whose close event won't be handled now.
+        this.subscriptions.forgetConfirmations()
+      }
       this.webSocket = new adapters.WebSocket(this.consumer.url, socketProtocols)
       this.installEventHandlers()
       this.monitor.start()
@@ -170,6 +174,7 @@ Connection.prototype.events = {
     if (this.disconnected) { return }
     this.disconnected = true
     this.monitor.recordDisconnect()
+    this.subscriptions.forgetConfirmations()
     return this.subscriptions.notifyAll("disconnected", {willAttemptReconnect: this.monitor.isRunning()})
   },
 

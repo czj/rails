@@ -20,6 +20,8 @@ export default class Subscriptions {
 
     this.pendingUnsubscribes = {}
     this.postponedSubscribes = {}
+    // Subscriptions confirmed on the current connection.
+    this.confirmed = new Set()
   }
 
   create(channelName, mixin) {
@@ -57,6 +59,7 @@ export default class Subscriptions {
 
   forget(subscription) {
     this.guarantor.forget(subscription)
+    this.confirmed.delete(subscription)
     this.subscriptions = (this.subscriptions.filter((s) => s !== subscription))
     return subscription
   }
@@ -66,6 +69,7 @@ export default class Subscriptions {
   }
 
   reload() {
+    this.forgetConfirmations()
     return this.subscriptions.map((subscription) =>
       this.subscribe(subscription))
   }
@@ -89,6 +93,9 @@ export default class Subscriptions {
 
   subscribe(subscription) {
     const {identifier} = subscription
+    // Already connected, e.g. when a postponed subscribe runs for every subscription to the identifier.
+    if (this.confirmed.has(subscription)) return
+
     if (this.pendingUnsubscribes[identifier]) {
       // An unsubscribe for this identifier has been issued recently.
       // Postpone sending the subscribe command to avoid race conditions at the server
@@ -101,9 +108,30 @@ export default class Subscriptions {
       }, this.constructor.subscribeCooldownInterval)
       return
     }
+    if (this.isConfirmed(identifier)) {
+      // The server confirms an identifier once per connection and ignores a duplicate subscribe,
+      // so a subscription added after that confirmation shares it instead of waiting forever.
+      this.confirmed.add(subscription)
+      // Asynchronous like a confirmation from the server, but before any other socket event.
+      queueMicrotask(() => {
+        if (this.confirmed.has(subscription)) {
+          this.notify(subscription, "connected", {reconnected: false})
+        }
+      })
+      return
+    }
     if (this.sendCommand(subscription, "subscribe")) {
       this.guarantor.guarantee(subscription)
     }
+  }
+
+  isConfirmed(identifier) {
+    return this.consumer.connection.isOpen() &&
+      this.findAll(identifier).some((subscription) => this.confirmed.has(subscription))
+  }
+
+  forgetConfirmations() {
+    this.confirmed.clear()
   }
 
   unsubscribe(subscription) {
@@ -122,7 +150,10 @@ export default class Subscriptions {
     }
     // Select only subscriptions waiting for confirmation (ignore double-confirmed subscriptions)
     const confirmed = subscriptions.filter((subscription) => this.guarantor.isPending(subscription))
-    confirmed.forEach((subscription) => this.guarantor.forget(subscription))
+    confirmed.forEach((subscription) => {
+      this.guarantor.forget(subscription)
+      this.confirmed.add(subscription)
+    })
     return confirmed
   }
 

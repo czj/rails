@@ -160,6 +160,7 @@ class Connection {
       logger.log(`Opening WebSocket, current state is ${this.getState()}, subprotocols: ${socketProtocols}`);
       if (this.webSocket) {
         this.uninstallEventHandlers();
+        this.subscriptions.forgetConfirmations();
       }
       this.webSocket = new adapters.WebSocket(this.consumer.url, socketProtocols);
       this.installEventHandlers();
@@ -300,6 +301,7 @@ Connection.prototype.events = {
     }
     this.disconnected = true;
     this.monitor.recordDisconnect();
+    this.subscriptions.forgetConfirmations();
     return this.subscriptions.notifyAll("disconnected", {
       willAttemptReconnect: this.monitor.isRunning()
     });
@@ -388,6 +390,7 @@ class Subscriptions {
     this.subscriptions = [];
     this.pendingUnsubscribes = {};
     this.postponedSubscribes = {};
+    this.confirmed = new Set;
   }
   create(channelName, mixin) {
     const channel = channelName;
@@ -420,6 +423,7 @@ class Subscriptions {
   }
   forget(subscription) {
     this.guarantor.forget(subscription);
+    this.confirmed.delete(subscription);
     this.subscriptions = this.subscriptions.filter((s => s !== subscription));
     return subscription;
   }
@@ -427,6 +431,7 @@ class Subscriptions {
     return this.subscriptions.filter((s => s.identifier === identifier));
   }
   reload() {
+    this.forgetConfirmations();
     return this.subscriptions.map((subscription => this.subscribe(subscription)));
   }
   notifyAll(callbackName, ...args) {
@@ -443,6 +448,7 @@ class Subscriptions {
   }
   subscribe(subscription) {
     const {identifier: identifier} = subscription;
+    if (this.confirmed.has(subscription)) return;
     if (this.pendingUnsubscribes[identifier]) {
       if (this.postponedSubscribes[identifier]) return;
       this.postponedSubscribes[identifier] = setTimeout((() => {
@@ -451,9 +457,26 @@ class Subscriptions {
       }), this.constructor.subscribeCooldownInterval);
       return;
     }
+    if (this.isConfirmed(identifier)) {
+      this.confirmed.add(subscription);
+      queueMicrotask((() => {
+        if (this.confirmed.has(subscription)) {
+          this.notify(subscription, "connected", {
+            reconnected: false
+          });
+        }
+      }));
+      return;
+    }
     if (this.sendCommand(subscription, "subscribe")) {
       this.guarantor.guarantee(subscription);
     }
+  }
+  isConfirmed(identifier) {
+    return this.consumer.connection.isOpen() && this.findAll(identifier).some((subscription => this.confirmed.has(subscription)));
+  }
+  forgetConfirmations() {
+    this.confirmed.clear();
   }
   unsubscribe(subscription) {
     const {identifier: identifier} = subscription;
@@ -470,7 +493,10 @@ class Subscriptions {
       return [];
     }
     const confirmed = subscriptions.filter((subscription => this.guarantor.isPending(subscription)));
-    confirmed.forEach((subscription => this.guarantor.forget(subscription)));
+    confirmed.forEach((subscription => {
+      this.guarantor.forget(subscription);
+      this.confirmed.add(subscription);
+    }));
     return confirmed;
   }
   resetUnsubscribeCooldownLater(identifier) {
