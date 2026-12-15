@@ -320,4 +320,32 @@ module("ActionCable.Subscriptions race conditions", (hooks) => {
       done()
     }, 500)
   })
+
+  // Messages held back for a postponed subscribe are dropped with their subscription, not sent for the next one.
+  consumerTest("a message held back for a removed subscription should not be sent for the next one", ({ consumer, server, assert, done }) => {
+    const messages = []
+
+    server.on("message", (message) => {
+      const { command, identifier, data } = JSON.parse(message)
+      if (command === "message") messages.push(JSON.parse(data).action)
+      if (command === "subscribe") {
+        setTimeout(() => {
+          server.send(JSON.stringify({ identifier, type: ActionCable.INTERNAL.message_types["confirmation"] }))
+        }, 5)
+      }
+    })
+
+    const first = consumer.subscriptions.create("dropped_notifications")
+    first.unsubscribe()
+    const second = consumer.subscriptions.create("dropped_notifications")
+    second.perform("typing")
+    second.unsubscribe()
+    const third = consumer.subscriptions.create("dropped_notifications")
+    third.perform("join")
+
+    setTimeout(() => {
+      assert.deepEqual(messages, ["join"], "only the message of the current subscription is sent")
+      done()
+    }, 250)
+  })
 })

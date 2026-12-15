@@ -400,6 +400,7 @@
     remove(subscription) {
       this.forget(subscription);
       if (!this.findAll(subscription.identifier).length) {
+        delete this.postponedSubscribes[subscription.identifier];
         this.unsubscribe(subscription);
       }
       return subscription;
@@ -408,6 +409,7 @@
       this.guarantor.forget(identifier);
       const rejected = this.findAll(identifier);
       rejected.forEach((subscription => this.forget(subscription)));
+      delete this.postponedSubscribes[identifier];
       rejected.forEach((subscription => this.notify(subscription, "rejected")));
       return rejected;
     }

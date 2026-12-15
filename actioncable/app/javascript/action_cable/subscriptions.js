@@ -45,6 +45,8 @@ export default class Subscriptions {
   remove(subscription) {
     this.forget(subscription)
     if (!this.findAll(subscription.identifier).length) {
+      // Messages held back for a postponed subscribe belong to the subscriptions just removed.
+      delete this.postponedSubscribes[subscription.identifier]
       this.unsubscribe(subscription)
     }
     return subscription
@@ -55,6 +57,7 @@ export default class Subscriptions {
     // Forget every subscription before notifying any: one created by a rejected callback must not wait for a sibling.
     const rejected = this.findAll(identifier)
     rejected.forEach((subscription) => this.forget(subscription))
+    delete this.postponedSubscribes[identifier]
     rejected.forEach((subscription) => this.notify(subscription, "rejected"))
     return rejected
   }
