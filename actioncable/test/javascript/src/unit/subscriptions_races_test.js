@@ -52,7 +52,7 @@ module("ActionCable.Subscriptions race conditions", (hooks) => {
       assert.ok(serverSubscriptions[second.identifier], "server agrees the channel is subscribed")
       assert.equal(consumer.subscriptions.guarantor.pendingIdentifiers.size, 0, "no pending identifiers")
       done()
-    }, 100)
+    }, 200)
   })
 
   // Slower subscribe, fast unsubscribe: the unsubscribe completes before the first subscribe and no-op, the confirmation arrives in-between unsubscribe and the second subscribe.
@@ -163,5 +163,108 @@ module("ActionCable.Subscriptions race conditions", (hooks) => {
         })
       }, 20)
     })
+  })
+
+  // Same-tick unsubscribe and re-create, e.g. a Turbo navigation between two pages streaming from the same record,
+  // with the unsubscribe completing before the first subscribe server-side (as in the test above).
+  consumerTest("re-subscribing in the same tick as the unsubscribe should connect", ({ consumer, server, assert, done }) => {
+    let serverSubscriptions = {}
+    let subscribeCommands = 0
+
+    server.on("message", (message) => {
+      const { command, identifier } = JSON.parse(message)
+      if (command === "subscribe") {
+        subscribeCommands++
+        // Emulate slow subscribed callback
+        setTimeout(() => {
+          if (serverSubscriptions[identifier]) return
+
+          serverSubscriptions[identifier] = true
+          server.send(JSON.stringify({ identifier, type: ActionCable.INTERNAL.message_types["confirmation"] }))
+        }, 30)
+      } else if (command === "unsubscribe") {
+        // Fast unsubscribed callback
+        setTimeout(() => {
+          delete serverSubscriptions[identifier]
+        }, 5)
+      }
+    })
+
+    let connectedCalled = false
+    const first = consumer.subscriptions.create("same_tick_notifications")
+    first.unsubscribe()
+    const second = consumer.subscriptions.create("same_tick_notifications", {
+      connected() { connectedCalled = true }
+    })
+
+    setTimeout(() => {
+      assert.ok(connectedCalled, "client received a confirmation and believes it is subscribed")
+      assert.ok(serverSubscriptions[second.identifier], "server agrees the channel is subscribed")
+      assert.equal(consumer.subscriptions.guarantor.pendingIdentifiers.size, 0, "no pending identifiers")
+      done()
+    }, 400)
+  })
+
+  // A rejected callback that subscribes again, while another subscription to the same identifier is still being rejected.
+  consumerTest("subscribing again from a rejected callback should send a new subscribe", ({ consumer, server, assert, done }) => {
+    let subscribeCommands = 0
+
+    server.on("message", (message) => {
+      const { command, identifier } = JSON.parse(message)
+      if (command !== "subscribe") return
+
+      subscribeCommands++
+      const type = subscribeCommands === 1 ? "rejection" : "confirmation"
+      setTimeout(() => {
+        server.send(JSON.stringify({ identifier, type: ActionCable.INTERNAL.message_types[type] }))
+      }, 5)
+    })
+
+    let retryConnected = false
+    let retried = false
+    const mixin = {
+      rejected() {
+        if (retried) return
+        retried = true
+        consumer.subscriptions.create("rejected_notifications", {
+          connected() { retryConnected = true }
+        })
+      }
+    }
+
+    consumer.subscriptions.create("rejected_notifications", mixin)
+    consumer.subscriptions.create("rejected_notifications", mixin)
+
+    setTimeout(() => {
+      assert.ok(retryConnected, "the retry is connected")
+      done()
+    }, 100)
+  })
+
+  // A subscription performing an action right after being created, within the cooldown of an unsubscribe.
+  consumerTest("a message from a re-created subscription should reach the server after its subscribe", ({ consumer, server, assert, done }) => {
+    const commands = []
+
+    server.on("message", (message) => {
+      const { command, identifier } = JSON.parse(message)
+      commands.push(command)
+      if (command === "subscribe") {
+        setTimeout(() => {
+          server.send(JSON.stringify({ identifier, type: ActionCable.INTERNAL.message_types["confirmation"] }))
+        }, 5)
+      }
+    })
+
+    const first = consumer.subscriptions.create("performing_notifications")
+    setTimeout(() => {
+      first.unsubscribe()
+      const second = consumer.subscriptions.create("performing_notifications")
+      second.perform("join")
+
+      setTimeout(() => {
+        assert.deepEqual(commands, ["subscribe", "unsubscribe", "subscribe", "message"], "the server gets the subscribe before the message")
+        done()
+      }, 150)
+    }, 20)
   })
 })

@@ -353,6 +353,9 @@
       this.pendingIdentifiers.delete(identifier);
       if (this.pendingIdentifiers.size === 0) this.stopGuaranteeing();
     }
+    isPending(identifier) {
+      return this.pendingIdentifiers.has(identifier);
+    }
     reset() {
       this.stopGuaranteeing();
       this.pendingIdentifiers.clear();
@@ -407,11 +410,10 @@
     }
     reject(identifier) {
       this.guarantor.forget(identifier);
-      return this.findAll(identifier).map((subscription => {
-        this.forget(subscription);
-        this.notify(subscription, "rejected");
-        return subscription;
-      }));
+      const rejected = this.findAll(identifier);
+      rejected.forEach((subscription => this.forget(subscription)));
+      rejected.forEach((subscription => this.notify(subscription, "rejected")));
+      return rejected;
     }
     forget(subscription) {
       subscription[state] = "idle";
@@ -475,9 +477,12 @@
     }
     unsubscribe(subscription) {
       const {identifier: identifier} = subscription;
+      const subscribing = this.guarantor.isPending(identifier);
       this.guarantor.forget(identifier);
       this.sendCommand(subscription, "unsubscribe");
-      this.resetUnsubscribeCooldownLater(identifier);
+      if (subscribing || this.pendingUnsubscribes[identifier]) {
+        this.resetUnsubscribeCooldownLater(identifier);
+      }
     }
     confirmSubscription(identifier) {
       logger.log(`Subscription confirmed ${identifier}`);
@@ -486,10 +491,18 @@
         this.unsubscribe({
           identifier: identifier
         });
+        this.resetUnsubscribeCooldownLater(identifier);
         return [];
       }
       this.guarantor.forget(identifier);
       const confirmed = subscriptions.filter((subscription => subscription[state] === "pending"));
+      if (confirmed.length === 0 && subscriptions.every((subscription => subscription[state] === "idle"))) {
+        this.unsubscribe({
+          identifier: identifier
+        });
+        this.resetUnsubscribeCooldownLater(identifier);
+        return [];
+      }
       confirmed.forEach((subscription => {
         subscription[state] = "subscribed";
       }));

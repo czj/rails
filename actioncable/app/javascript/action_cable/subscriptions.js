@@ -52,11 +52,11 @@ export default class Subscriptions {
 
   reject(identifier) {
     this.guarantor.forget(identifier)
-    return this.findAll(identifier).map((subscription) => {
-      this.forget(subscription)
-      this.notify(subscription, "rejected")
-      return subscription
-    })
+    // Forget every subscription before notifying any: one created by a rejected callback must not wait for a sibling.
+    const rejected = this.findAll(identifier)
+    rejected.forEach((subscription) => this.forget(subscription))
+    rejected.forEach((subscription) => this.notify(subscription, "rejected"))
+    return rejected
   }
 
   forget(subscription) {
@@ -141,9 +141,14 @@ export default class Subscriptions {
 
   unsubscribe(subscription) {
     const {identifier} = subscription
+    // Only a subscribe still waiting for its confirmation can complete after this unsubscribe server-side
+    // and confirm the next subscribe by mistake: otherwise, the next subscribe can be sent right away.
+    const subscribing = this.guarantor.isPending(identifier)
     this.guarantor.forget(identifier)
     this.sendCommand(subscription, "unsubscribe")
-    this.resetUnsubscribeCooldownLater(identifier)
+    if (subscribing || this.pendingUnsubscribes[identifier]) {
+      this.resetUnsubscribeCooldownLater(identifier)
+    }
   }
 
   confirmSubscription(identifier) {
@@ -152,11 +157,19 @@ export default class Subscriptions {
     if (subscriptions.length === 0) {
       // Unsubscribed before confirmation arrived -> ensure unsubscribed server-side
       this.unsubscribe({ identifier })
+      this.resetUnsubscribeCooldownLater(identifier)
       return []
     }
     this.guarantor.forget(identifier)
     // A postponed subscribe hasn't been sent yet, so ignore stale confirmations for it.
     const confirmed = subscriptions.filter((subscription) => subscription[state] === "pending")
+    if (confirmed.length === 0 && subscriptions.every((subscription) => subscription[state] === "idle")) {
+      // The unsubscribe may have completed before this subscribe server-side, which would then ignore
+      // the postponed subscribe: unsubscribe again so that it starts afresh.
+      this.unsubscribe({ identifier })
+      this.resetUnsubscribeCooldownLater(identifier)
+      return []
+    }
     confirmed.forEach((subscription) => {
       subscription[state] = "subscribed"
     })
