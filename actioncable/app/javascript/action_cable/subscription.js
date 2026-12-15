@@ -80,7 +80,7 @@ export default class Subscription {
   }
 
   send(data) {
-    return this.consumer.send({command: "message", identifier: this.identifier, data: JSON.stringify(data)})
+    return this.consumer.subscriptions.sendMessage(this, data)
   }
 
   unsubscribe() {

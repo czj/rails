@@ -107,12 +107,10 @@ export default class Subscriptions {
       // An unsubscribe for this identifier has been issued recently.
       // Postpone sending the subscribe command to avoid race conditions at the server
       // (the server MAY process commands concurrently, not in order).
-      if (this.postponedSubscribes[identifier]) return
-
-      this.postponedSubscribes[identifier] = setTimeout(() => {
-        delete this.postponedSubscribes[identifier]
-        this.findAll(identifier).forEach((subscription) => this.subscribe(subscription))
-      }, this.constructor.subscribeCooldownInterval)
+      // It is sent when the cooldown ends, along with the messages held back meanwhile.
+      if (!this.postponedSubscribes[identifier]) {
+        this.postponedSubscribes[identifier] = []
+      }
       return
     }
 
@@ -182,7 +180,31 @@ export default class Subscriptions {
     }
     this.pendingUnsubscribes[identifier] = setTimeout(() => {
       delete this.pendingUnsubscribes[identifier]
+      this.sendPostponed(identifier)
     }, this.constructor.subscribeCooldownInterval)
+  }
+
+  sendPostponed(identifier) {
+    const messages = this.postponedSubscribes[identifier]
+    if (!messages) return
+
+    delete this.postponedSubscribes[identifier]
+    const subscriptions = this.findAll(identifier)
+    subscriptions.forEach((subscription) => this.subscribe(subscription))
+    if (subscriptions.length) {
+      messages.forEach((message) => this.consumer.send(message))
+    }
+  }
+
+  sendMessage(subscription, data) {
+    const message = {command: "message", identifier: subscription.identifier, data: JSON.stringify(data)}
+    const postponed = this.postponedSubscribes[subscription.identifier]
+    if (postponed) {
+      // The server doesn't know this subscription before its subscribe: send the message after it.
+      postponed.push(message)
+      return true
+    }
+    return this.consumer.send(message)
   }
 
   sendCommand(subscription, command) {

@@ -337,11 +337,7 @@ class Subscription {
     return this.send(data);
   }
   send(data) {
-    return this.consumer.send({
-      command: "message",
-      identifier: this.identifier,
-      data: JSON.stringify(data)
-    });
+    return this.consumer.subscriptions.sendMessage(this, data);
   }
   unsubscribe() {
     return this.consumer.subscriptions.remove(this);
@@ -461,11 +457,9 @@ class Subscriptions {
     if (subscription[state] === "subscribed") return;
     const {identifier: identifier} = subscription;
     if (this.pendingUnsubscribes[identifier]) {
-      if (this.postponedSubscribes[identifier]) return;
-      this.postponedSubscribes[identifier] = setTimeout((() => {
-        delete this.postponedSubscribes[identifier];
-        this.findAll(identifier).forEach((subscription => this.subscribe(subscription)));
-      }), this.constructor.subscribeCooldownInterval);
+      if (!this.postponedSubscribes[identifier]) {
+        this.postponedSubscribes[identifier] = [];
+      }
       return;
     }
     const other = this.findAll(identifier).filter((s => s !== subscription));
@@ -527,7 +521,31 @@ class Subscriptions {
     }
     this.pendingUnsubscribes[identifier] = setTimeout((() => {
       delete this.pendingUnsubscribes[identifier];
+      this.sendPostponed(identifier);
     }), this.constructor.subscribeCooldownInterval);
+  }
+  sendPostponed(identifier) {
+    const messages = this.postponedSubscribes[identifier];
+    if (!messages) return;
+    delete this.postponedSubscribes[identifier];
+    const subscriptions = this.findAll(identifier);
+    subscriptions.forEach((subscription => this.subscribe(subscription)));
+    if (subscriptions.length) {
+      messages.forEach((message => this.consumer.send(message)));
+    }
+  }
+  sendMessage(subscription, data) {
+    const message = {
+      command: "message",
+      identifier: subscription.identifier,
+      data: JSON.stringify(data)
+    };
+    const postponed = this.postponedSubscribes[subscription.identifier];
+    if (postponed) {
+      postponed.push(message);
+      return true;
+    }
+    return this.consumer.send(message);
   }
   sendCommand(subscription, command) {
     const {identifier: identifier} = subscription;

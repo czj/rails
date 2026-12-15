@@ -267,4 +267,57 @@ module("ActionCable.Subscriptions race conditions", (hooks) => {
       }, 150)
     }, 20)
   })
+
+  // A message from a subscription created again before the first subscribe was confirmed waits for its postponed subscribe.
+  consumerTest("a message from a subscription waiting for a postponed subscribe should reach the server after it", ({ consumer, server, assert, done }) => {
+    const commands = []
+
+    server.on("message", (message) => {
+      const { command, identifier } = JSON.parse(message)
+      commands.push(command)
+      if (command === "subscribe") {
+        setTimeout(() => {
+          server.send(JSON.stringify({ identifier, type: ActionCable.INTERNAL.message_types["confirmation"] }))
+        }, 5)
+      }
+    })
+
+    const first = consumer.subscriptions.create("waiting_notifications")
+    first.unsubscribe()
+    const second = consumer.subscriptions.create("waiting_notifications")
+    assert.ok(second.perform("join"), "the message is accepted")
+
+    setTimeout(() => {
+      assert.ok(commands.includes("message"), "the message is sent")
+      assert.ok(commands.lastIndexOf("subscribe") < commands.indexOf("message"), "the server gets the subscribe before the message")
+      done()
+    }, 250)
+  })
+
+  // A confirmation that restarts the cooldown delays the postponed subscribe to the new end of the cooldown, not by another full cooldown.
+  consumerTest("a postponed subscribe should be sent when the cooldown ends", ({ consumer, server, assert, done }) => {
+    ActionCable.Subscriptions.subscribeCooldownInterval = 200
+    const start = Date.now()
+    const subscribeTimes = []
+
+    server.on("message", (message) => {
+      const { command, identifier } = JSON.parse(message)
+      if (command !== "subscribe") return
+
+      subscribeTimes.push(Date.now() - start)
+      setTimeout(() => {
+        server.send(JSON.stringify({ identifier, type: ActionCable.INTERNAL.message_types["confirmation"] }))
+      }, 30)
+    })
+
+    const first = consumer.subscriptions.create("cooldown_notifications")
+    first.unsubscribe()
+    consumer.subscriptions.create("cooldown_notifications")
+
+    setTimeout(() => {
+      assert.equal(subscribeTimes.length, 2, "the postponed subscribe is sent")
+      assert.ok(subscribeTimes[1] < 330, `the postponed subscribe is sent when the restarted cooldown ends (at ${subscribeTimes[1]}ms)`)
+      done()
+    }, 500)
+  })
 })
