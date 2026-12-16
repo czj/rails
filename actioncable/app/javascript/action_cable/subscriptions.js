@@ -145,6 +145,7 @@ export default class Subscriptions {
     if (this.sendCommand(subscription, "subscribe")) {
       subscription[state] = "pending"
       this.guarantor.guarantee(identifier)
+      this.sendHeldMessages(identifier)
     }
   }
 
@@ -196,15 +197,18 @@ export default class Subscriptions {
   }
 
   sendPostponed(identifier) {
+    if (!this.postponedSubscribes[identifier]) return
+
+    // Messages held back go out after the first subscribe sent, now or on reload if the connection is down.
+    this.findAll(identifier).forEach((subscription) => this.subscribe(subscription))
+  }
+
+  sendHeldMessages(identifier) {
     const messages = this.postponedSubscribes[identifier]
     if (!messages) return
 
     delete this.postponedSubscribes[identifier]
-    const subscriptions = this.findAll(identifier)
-    subscriptions.forEach((subscription) => this.subscribe(subscription))
-    if (subscriptions.length) {
-      messages.forEach((message) => this.consumer.send(message))
-    }
+    messages.forEach((message) => this.consumer.send(message))
   }
 
   sendMessage(subscription, data) {

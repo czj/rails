@@ -396,4 +396,36 @@ module("ActionCable.Subscriptions race conditions", (hooks) => {
       done()
     }, 30)
   })
+
+  // A message held back for a postponed subscribe goes out after the subscribe sent on reconnect if the connection was down when the cooldown ended.
+  consumerTest("a message held back while the connection is down should be sent after the subscribe on reconnect", ({ consumer, server, assert, done }) => {
+    const commands = []
+
+    server.on("message", (message) => {
+      const { command } = JSON.parse(message)
+      commands.push(command)
+    })
+
+    const first = consumer.subscriptions.create("offline_notifications")
+    first.unsubscribe()
+    const second = consumer.subscriptions.create("offline_notifications")
+    second.perform("join")
+
+    const send = consumer.send
+    setTimeout(() => {
+      // The connection drops before the cooldown ends.
+      consumer.send = () => false
+      consumer.subscriptions.reset()
+    }, 10)
+
+    setTimeout(() => {
+      consumer.send = send
+      consumer.subscriptions.reload()
+
+      setTimeout(() => {
+        assert.deepEqual(commands, ["subscribe", "unsubscribe", "subscribe", "message"], "the message follows the subscribe sent on reconnect")
+        done()
+      }, 20)
+    }, 100)
+  })
 })
