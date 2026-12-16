@@ -23,10 +23,6 @@ class SubscriptionGuarantor {
     if (this.pendingIdentifiers.size === 0) this.stopGuaranteeing()
   }
 
-  isPending(identifier) {
-    return this.pendingIdentifiers.has(identifier)
-  }
-
   reset() {
     this.stopGuaranteeing()
     this.pendingIdentifiers.clear()

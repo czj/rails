@@ -151,14 +151,9 @@ export default class Subscriptions {
 
   unsubscribe(subscription) {
     const {identifier} = subscription
-    // Only a subscribe still waiting for its confirmation can complete after this unsubscribe server-side
-    // and confirm the next subscribe by mistake: otherwise, the next subscribe can be sent right away.
-    const subscribing = this.guarantor.isPending(identifier)
     this.guarantor.forget(identifier)
     this.sendCommand(subscription, "unsubscribe")
-    if (subscribing || this.pendingUnsubscribes[identifier]) {
-      this.resetUnsubscribeCooldownLater(identifier)
-    }
+    this.resetUnsubscribeCooldownLater(identifier)
   }
 
   confirmSubscription(identifier) {
@@ -167,7 +162,6 @@ export default class Subscriptions {
     if (subscriptions.length === 0) {
       // Unsubscribed before confirmation arrived -> ensure unsubscribed server-side
       this.unsubscribe({ identifier })
-      this.resetUnsubscribeCooldownLater(identifier)
       return []
     }
     this.guarantor.forget(identifier)
@@ -177,7 +171,6 @@ export default class Subscriptions {
       // The unsubscribe may have completed before this subscribe server-side, which would then ignore
       // the postponed subscribe: unsubscribe again so that it starts afresh.
       this.unsubscribe({ identifier })
-      this.resetUnsubscribeCooldownLater(identifier)
       return []
     }
     confirmed.forEach((subscription) => {
