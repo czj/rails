@@ -43,11 +43,19 @@ export default class Subscriptions {
   }
 
   remove(subscription) {
+    // Already removed or rejected
+    if (!this.subscriptions.includes(subscription)) return subscription
+
     this.forget(subscription)
-    if (!this.findAll(subscription.identifier).length) {
-      // Messages held back for a postponed subscribe belong to the subscriptions just removed.
-      delete this.postponedSubscribes[subscription.identifier]
-      this.unsubscribe(subscription)
+    const {identifier} = subscription
+    if (!this.findAll(identifier).length) {
+      if (this.postponedSubscribes[identifier]) {
+        // Nothing was sent since the last unsubscribe: drop the postponed subscribe and the messages held back
+        // for it, and leave the cooldown alone so that it can end.
+        delete this.postponedSubscribes[identifier]
+      } else {
+        this.unsubscribe(subscription)
+      }
     }
     return subscription
   }

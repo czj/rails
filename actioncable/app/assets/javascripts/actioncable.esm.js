@@ -270,7 +270,7 @@ Connection.prototype.events = {
         if (confirmed.length === 0) {
           return;
         }
-        const reconnected = this.reconnectAttempted;
+        const reconnected = !!this.reconnectAttempted;
         if (reconnected) {
           this.reconnectAttempted = false;
         }
@@ -411,10 +411,15 @@ class Subscriptions {
     return subscription;
   }
   remove(subscription) {
+    if (!this.subscriptions.includes(subscription)) return subscription;
     this.forget(subscription);
-    if (!this.findAll(subscription.identifier).length) {
-      delete this.postponedSubscribes[subscription.identifier];
-      this.unsubscribe(subscription);
+    const {identifier: identifier} = subscription;
+    if (!this.findAll(identifier).length) {
+      if (this.postponedSubscribes[identifier]) {
+        delete this.postponedSubscribes[identifier];
+      } else {
+        this.unsubscribe(subscription);
+      }
     }
     return subscription;
   }

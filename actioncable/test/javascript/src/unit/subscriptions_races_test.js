@@ -348,4 +348,52 @@ module("ActionCable.Subscriptions race conditions", (hooks) => {
       done()
     }, 250)
   })
+
+  // Removing a subscription whose subscribe is postponed must not restart the cooldown, e.g. a stream replaced again and again.
+  consumerTest("replacing a postponed subscription again and again should not hold its subscribe back forever", ({ consumer, server, assert, done }) => {
+    let subscribeCommands = 0
+    let unsubscribeCommands = 0
+
+    server.on("message", (message) => {
+      const { command } = JSON.parse(message)
+      if (command === "subscribe") subscribeCommands++
+      if (command === "unsubscribe") unsubscribeCommands++
+    })
+
+    let current = consumer.subscriptions.create("replaced_notifications")
+    current.unsubscribe()
+    current = consumer.subscriptions.create("replaced_notifications")
+
+    const interval = setInterval(() => {
+      current.unsubscribe()
+      current = consumer.subscriptions.create("replaced_notifications")
+    }, 20)
+
+    setTimeout(() => {
+      clearInterval(interval)
+      assert.ok(subscribeCommands >= 2, `the postponed subscribe is sent while replacements go on (${subscribeCommands} subscribe commands)`)
+      done()
+    }, 200)
+  })
+
+  // Removing a subscription twice, e.g. from two teardown callbacks, must not send another unsubscribe.
+  consumerTest("removing a subscription twice should not send another unsubscribe", ({ consumer, server, assert, done }) => {
+    let unsubscribeCommands = 0
+
+    server.on("message", (message) => {
+      if (JSON.parse(message).command === "unsubscribe") unsubscribeCommands++
+    })
+
+    const first = consumer.subscriptions.create("twice_notifications")
+    first.unsubscribe()
+    first.unsubscribe()
+    const second = consumer.subscriptions.create("twice_notifications")
+    second.unsubscribe()
+    second.unsubscribe()
+
+    setTimeout(() => {
+      assert.equal(unsubscribeCommands, 1, "one unsubscribe for the subscribe that was sent")
+      done()
+    }, 30)
+  })
 })
