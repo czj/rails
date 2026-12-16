@@ -43,20 +43,31 @@ export default class Subscriptions {
   }
 
   remove(subscription) {
+    // Already removed or rejected
+    if (!this.subscriptions.includes(subscription)) return subscription
+
     this.forget(subscription)
-    if (!this.findAll(subscription.identifier).length) {
-      this.unsubscribe(subscription)
+    const {identifier} = subscription
+    if (!this.findAll(identifier).length) {
+      if (this.postponedSubscribes[identifier]) {
+        // Nothing was sent since the last unsubscribe: drop the postponed subscribe and the messages held back
+        // for it, and leave the cooldown alone so that it can end.
+        delete this.postponedSubscribes[identifier]
+      } else {
+        this.unsubscribe(subscription)
+      }
     }
     return subscription
   }
 
   reject(identifier) {
     this.guarantor.forget(identifier)
-    return this.findAll(identifier).map((subscription) => {
-      this.forget(subscription)
-      this.notify(subscription, "rejected")
-      return subscription
-    })
+    // Forget every subscription before notifying any: one created by a rejected callback must not wait for a sibling.
+    const rejected = this.findAll(identifier)
+    rejected.forEach((subscription) => this.forget(subscription))
+    delete this.postponedSubscribes[identifier]
+    rejected.forEach((subscription) => this.notify(subscription, "rejected"))
+    return rejected
   }
 
   forget(subscription) {
@@ -107,12 +118,10 @@ export default class Subscriptions {
       // An unsubscribe for this identifier has been issued recently.
       // Postpone sending the subscribe command to avoid race conditions at the server
       // (the server MAY process commands concurrently, not in order).
-      if (this.postponedSubscribes[identifier]) return
-
-      this.postponedSubscribes[identifier] = setTimeout(() => {
-        delete this.postponedSubscribes[identifier]
-        this.findAll(identifier).forEach((subscription) => this.subscribe(subscription))
-      }, this.constructor.subscribeCooldownInterval)
+      // It is sent when the cooldown ends, along with the messages held back meanwhile.
+      if (!this.postponedSubscribes[identifier]) {
+        this.postponedSubscribes[identifier] = []
+      }
       return
     }
 
@@ -136,6 +145,7 @@ export default class Subscriptions {
     if (this.sendCommand(subscription, "subscribe")) {
       subscription[state] = "pending"
       this.guarantor.guarantee(identifier)
+      this.sendHeldMessages(identifier)
     }
   }
 
@@ -157,6 +167,12 @@ export default class Subscriptions {
     this.guarantor.forget(identifier)
     // A postponed subscribe hasn't been sent yet, so ignore stale confirmations for it.
     const confirmed = subscriptions.filter((subscription) => subscription[state] === "pending")
+    if (confirmed.length === 0 && subscriptions.every((subscription) => subscription[state] === "idle")) {
+      // The unsubscribe may have completed before this subscribe server-side, which would then ignore
+      // the postponed subscribe: unsubscribe again so that it starts afresh.
+      this.unsubscribe({ identifier })
+      return []
+    }
     confirmed.forEach((subscription) => {
       subscription[state] = "subscribed"
     })
@@ -169,7 +185,34 @@ export default class Subscriptions {
     }
     this.pendingUnsubscribes[identifier] = setTimeout(() => {
       delete this.pendingUnsubscribes[identifier]
+      this.sendPostponed(identifier)
     }, this.constructor.subscribeCooldownInterval)
+  }
+
+  sendPostponed(identifier) {
+    if (!this.postponedSubscribes[identifier]) return
+
+    // Messages held back go out after the first subscribe sent, now or on reload if the connection is down.
+    this.findAll(identifier).forEach((subscription) => this.subscribe(subscription))
+  }
+
+  sendHeldMessages(identifier) {
+    const messages = this.postponedSubscribes[identifier]
+    if (!messages) return
+
+    delete this.postponedSubscribes[identifier]
+    messages.forEach((message) => this.consumer.send(message))
+  }
+
+  sendMessage(subscription, data) {
+    const message = {command: "message", identifier: subscription.identifier, data: JSON.stringify(data)}
+    const postponed = this.postponedSubscribes[subscription.identifier]
+    if (postponed) {
+      // The server doesn't know this subscription before its subscribe: send the message after it.
+      postponed.push(message)
+      return true
+    }
+    return this.consumer.send(message)
   }
 
   sendCommand(subscription, command) {
